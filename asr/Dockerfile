@@ -10,6 +10,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH="/opt/venv/bin:$PATH" \
     HF_HOME=/home/transcriber/.cache/huggingface \
     HF_HUB_CACHE=/home/transcriber/.cache/huggingface/hub \
+    HF_HUB_DISABLE_SHARED_BLOBS=1 \
     HF_XET_HIGH_PERFORMANCE=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

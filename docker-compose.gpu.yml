@@ -10,7 +10,9 @@ services:
     image: logos-transcriber-asr:cuda
     environment:
       ASR_DEVICE: cuda
-      ASR_QUANTIZATION: ${ASR_GPU_QUANTIZATION:-fp16}
+      # Use FP32 on CUDA (~2.5 GB VRAM): Parakeet TDT's FP16 export overflows
+      # FP16 (>65504 -> NaN) in FastConformer Layer 0 on CUDA TensorCores.
+      ASR_QUANTIZATION: ${ASR_GPU_QUANTIZATION:-fp32}
       # Keep the ASR model resident in GPU VRAM (-1 = never unload on idle)
       # so live audio chunks never hit a cold-reload stall.
       ASR_MODEL_TTL: ${ASR_GPU_TTL:--1}

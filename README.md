@@ -8,7 +8,7 @@ Powered by **`onnx-asr`** (**NVIDIA Parakeet TDT 0.6B v3** + **Silero VAD** by d
 
 - **Zero silence / noise hallucinations:** Unlike Whisper's seq2seq text decoder (which frequently hallucinates YouTube/fansub credits on background hum or silence), Parakeet uses an acoustic Token-and-Duration Transducer (TDT) paired with Silero VAD.
 - **Mixed-language (`uk` / `ru` / `en`) utterances:** Detects language per VAD utterance across 25 European languages (`uk`, `ru`, `en`, `pl`, `de`, `fr`, `es`, etc.) with automatic punctuation, capitalization, and segment timestamps — avoiding Whisper's single-language-per-file lock.
-- **10–30× faster inference:** Runs smoothly in INT8 (`~660 MB`) on CPU and blazingly fast in mixed FP16 (`~1.5 GB`) on NVIDIA GPUs.
+- **10–30× faster inference:** Runs smoothly in INT8 (`~660 MB`) on CPU and blazingly fast in FP32 (`~2.5 GB` VRAM) on NVIDIA GPUs.
 
 ## Architecture
 
@@ -46,7 +46,7 @@ make test-smoke
 
 | Model (`ASR_MODEL` / `TRANSCRIBER_MODEL`) | Engine | Size (CPU INT8 / GPU FP16) | Languages & Notes |
 | :--- | :--- | :--- | :--- |
-| **`nvidia/parakeet-tdt-0.6b-v3`** *(default)* | `onnx-asr` | ~660 MB / ~1.5 GB | **Recommended.** 25 European langs (`uk`, `ru`, `en`, `pl`, `de`, `fr`, ...), auto lang ID, punctuation, zero fansub hallucinations |
+| **`nvidia/parakeet-tdt-0.6b-v3`** *(default)* | `onnx-asr` | ~660 MB / ~2.5 GB | **Recommended.** 25 European langs (`uk`, `ru`, `en`, `pl`, `de`, `fr`, ...), auto lang ID, punctuation, zero fansub hallucinations |
 | `oruk/orukeet` | `onnx-asr` | ~660 MB (INT8) | Community 25-language fine-tune of Parakeet TDT 0.6B v3 |
 | `nvidia/canary-1b-v2` | `onnx-asr` | ~1.1 GB / ~2.1 GB | 1B FastConformer+AED across 25 European langs (requires explicit `TRANSCRIBER_LANGUAGE`) |
 | `Systran/faster-whisper-large-v2` | `faster-whisper` | ~1.6 GB / ~3.1 GB | 99+ languages; runs with `condition_on_previous_text=False` to curb hallucinations |

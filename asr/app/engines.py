@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import gc
 import logging
+import math
+import os
+import re
 import threading
 import time
 import zlib
@@ -285,8 +288,24 @@ class EngineManager:
         if q in ("none", "fp32", "float32", ""):
             return None
         if q == "auto":
-            return "fp16" if self.device == "cuda" else "int8"
+            # Keep FP32 on CUDA: Parakeet TDT's FP16 export does not block Layer 0's
+            # scaled projection and overflows FP16 (>65504 -> NaN) on CUDA TensorCores,
+            # whereas FP32 uses ~2.5 GB VRAM with full dynamic range.
+            return None if self.device == "cuda" else "int8"
         return q
+
+    @staticmethod
+    def _onnx_cache_root() -> Path:
+        hub_cache = Path(os.environ.get("HF_HUB_CACHE", "/home/transcriber/.cache/huggingface/hub"))
+        return hub_cache / "onnx-local"
+
+    def _onnx_model_dir(self, entry: ModelEntry, quant: str | None) -> Path:
+        slug = re.sub(r"[^a-zA-Z0-9._-]+", "--", entry.canonical_id).strip("-")
+        q_tag = quant or "fp32"
+        return self._onnx_cache_root() / f"{slug}--{q_tag}"
+
+    def _onnx_vad_dir(self) -> Path:
+        return self._onnx_cache_root() / "silero-vad"
 
     def _effective_whisper_compute_type(self) -> str:
         ct = self.cfg.whisper_compute_type.strip().lower()
@@ -324,17 +343,25 @@ class EngineManager:
     def is_model_installed(self, model_id: str) -> tuple[bool, ModelEntry, int]:
         entry = resolve_entry(model_id)
         if entry.engine == "onnx":
+            vad_dir = self._onnx_vad_dir()
+            if not vad_dir.is_dir():
+                return False, entry, 0
             quant = self._effective_onnx_quantization(entry)
-            for candidate_q in ([quant, None] if quant is not None and entry.fixed_quantization is None else [quant]):
+            candidates = [quant, None] if quant is not None and entry.fixed_quantization is None else [quant]
+            for candidate_q in candidates:
+                model_dir = self._onnx_model_dir(entry, candidate_q)
+                if not model_dir.is_dir():
+                    continue
                 try:
                     resolver = create_asr_resolver(
                         entry.onnx_model,
+                        local_dir=model_dir,
                         repo_id=entry.repo_id,
                         subfolder=entry.subfolder,
                         offline=True,
                     )
                     files = resolver.resolve_model(quantization=candidate_q)
-                    vad_files = create_vad_resolver("silero-vad", offline=True).resolve_model()
+                    vad_files = create_vad_resolver("silero-vad", local_dir=vad_dir, offline=True).resolve_model()
                     mtimes = [int(p.stat().st_mtime) for p in (*files.values(), *vad_files.values()) if p.exists()]
                     return True, entry, (max(mtimes) if mtimes else int(time.time()))
                 except Exception:  # noqa: BLE001
@@ -378,16 +405,20 @@ class EngineManager:
             t0 = time.monotonic()
             if entry.engine == "onnx":
                 quant = self._effective_onnx_quantization(entry)
+                vad_dir = self._onnx_vad_dir()
+                model_dir = self._onnx_model_dir(entry, quant)
                 logger.info(
-                    "Downloading ONNX ASR model '%s' (onnx=%s, repo=%s, quantization=%s) + silero-vad...",
+                    "Downloading ONNX ASR model '%s' (onnx=%s, repo=%s, quantization=%s, dir=%s) + silero-vad...",
                     entry.canonical_id,
                     entry.onnx_model,
                     entry.repo_id,
-                    quant,
+                    quant or "fp32",
+                    model_dir,
                 )
-                create_vad_resolver("silero-vad", offline=False).resolve_model()
+                create_vad_resolver("silero-vad", local_dir=vad_dir, offline=False).resolve_model()
                 resolver = create_asr_resolver(
                     entry.onnx_model,
+                    local_dir=model_dir,
                     repo_id=entry.repo_id,
                     subfolder=entry.subfolder,
                     offline=False,
@@ -396,12 +427,21 @@ class EngineManager:
                     files = resolver.resolve_model(quantization=quant)
                 except FileNotFoundError:
                     if quant is not None and entry.fixed_quantization is None:
+                        fallback_dir = self._onnx_model_dir(entry, None)
                         logger.warning(
-                            "Quantization '%s' not available in '%s'; downloading default FP32 weights instead.",
+                            "Quantization '%s' not available in '%s'; downloading default FP32 weights into %s.",
                             quant,
                             entry.canonical_id,
+                            fallback_dir,
                         )
-                        files = resolver.resolve_model(quantization=None)
+                        fb_resolver = create_asr_resolver(
+                            entry.onnx_model,
+                            local_dir=fallback_dir,
+                            repo_id=entry.repo_id,
+                            subfolder=entry.subfolder,
+                            offline=False,
+                        )
+                        files = fb_resolver.resolve_model(quantization=None)
                     else:
                         raise
                 mtimes = [int(p.stat().st_mtime) for p in files.values() if p.exists()]
@@ -428,9 +468,13 @@ class EngineManager:
     def _get_or_load_vad(self) -> Any:
         with self._lock:
             if self._vad is None:
+                vad_dir = self._onnx_vad_dir()
+                if not vad_dir.is_dir():
+                    create_vad_resolver("silero-vad", local_dir=vad_dir, offline=False).resolve_model()
                 # Silero VAD is tiny (~2 MB) and fast on CPU, avoiding tiny GPU kernel launch overhead per 32ms frame.
                 self._vad = onnx_asr.load_vad(
                     "silero-vad",
+                    path=vad_dir,
                     sess_options=self._ort_sess_options(),
                     providers=["CPUExecutionProvider"],
                 )
@@ -461,27 +505,22 @@ class EngineManager:
             if entry.engine == "onnx":
                 quant = self._effective_onnx_quantization(entry)
                 sess_opts = self._ort_sess_options()
-                try:
-                    runner = onnx_asr.load_model(
-                        entry.onnx_model,
-                        repo_id=entry.repo_id,
-                        subfolder=entry.subfolder,
-                        quantization=quant,
-                        sess_options=sess_opts,
-                        providers=self.providers,
-                    )
-                except FileNotFoundError:
-                    if quant is not None and entry.fixed_quantization is None:
-                        runner = onnx_asr.load_model(
-                            entry.onnx_model,
-                            repo_id=entry.repo_id,
-                            subfolder=entry.subfolder,
-                            quantization=None,
-                            sess_options=sess_opts,
-                            providers=self.providers,
-                        )
-                    else:
-                        raise
+                model_dir = self._onnx_model_dir(entry, quant)
+                if not model_dir.is_dir() and quant is not None and entry.fixed_quantization is None:
+                    fb_dir = self._onnx_model_dir(entry, None)
+                    if fb_dir.is_dir():
+                        model_dir = fb_dir
+                        quant = None
+                runner = onnx_asr.load_model(
+                    entry.onnx_model,
+                    path=model_dir,
+                    repo_id=entry.repo_id,
+                    subfolder=entry.subfolder,
+                    quantization=quant,
+                    sess_options=sess_opts,
+                    providers=self.providers,
+                    preprocessor_config={"use_numpy_preprocessors": True},
+                )
             else:
                 compute_type = self._effective_whisper_compute_type()
                 runner = WhisperModel(
@@ -605,6 +644,14 @@ class EngineManager:
                     if not text:
                         continue
                     avg_lp = float(np.mean(seg.logprobs)) if seg.logprobs else 0.0
+                    if not math.isfinite(avg_lp):
+                        logger.error(
+                            "Non-finite token logprobs (%s) from '%s' on device=%s; skipping segment.",
+                            avg_lp,
+                            loaded.entry.canonical_id,
+                            self.device,
+                        )
+                        continue
                     if seg.logprobs and avg_lp < self.cfg.asr_min_avg_logprob:
                         continue
                     out_idx += 1
@@ -637,7 +684,14 @@ class EngineManager:
                 res = asr.with_timestamps().recognize(waveform, sample_rate=16_000, **lang_kw)
                 text = (res.text or "").strip()
                 avg_lp = float(np.mean(res.logprobs)) if res.logprobs else 0.0
-                if text and (not res.logprobs or avg_lp >= self.cfg.asr_min_avg_logprob):
+                if not math.isfinite(avg_lp):
+                    logger.error(
+                        "Non-finite token logprobs (%s) from '%s' on device=%s; dropping result.",
+                        avg_lp,
+                        loaded.entry.canonical_id,
+                        self.device,
+                    )
+                elif text and (not res.logprobs or avg_lp >= self.cfg.asr_min_avg_logprob):
                     start_s = max(0.0, float(res.timestamps[0]) - 0.05) if res.timestamps else 0.0
                     end_s = (
                         min(duration_s, float(res.end_timestamps[-1]) + 0.05)

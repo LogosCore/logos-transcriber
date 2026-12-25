@@ -203,7 +203,13 @@ async def create_transcription(
                 vad_filter=vad_filter,
             )
 
-        result = await asyncio.to_thread(_process)
+        try:
+            result = await asyncio.to_thread(_process)
+        except (AudioDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         logger.info(
             "Transcribed %.1fs audio in %.0fms (model=%s, lang=%s, segments=%d, chars=%d)",
@@ -215,12 +221,6 @@ async def create_transcription(
             len(result.text),
         )
         return _format_response(result, response_format)
-    except AudioDecodeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
     finally:
         await file.close()
         if tmp_path is not None:
