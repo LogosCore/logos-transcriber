@@ -1,0 +1,6 @@
+.env
+*.wav
+*.mp3
+*.mp4
+*.ogg
+*.m4a

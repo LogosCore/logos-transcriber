@@ -1,0 +1,16 @@
+# NVIDIA GPU override for deploying on a dedicated GPU server:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+
+services:
+  transcriber:
+    image: ${SPEACHES_GPU_IMAGE:-ghcr.io/speaches-ai/speaches:latest-cuda}
+    environment:
+      WHISPER__INFERENCE_DEVICE: cuda
+      WHISPER__COMPUTE_TYPE: ${WHISPER__GPU_COMPUTE_TYPE:-int8_float16}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
