@@ -1,37 +1,49 @@
 # Standalone self-hosted Speech-to-Text (STT) stack for Logos.
-# Exposes an OpenAI-compatible HTTP (/v1/audio/transcriptions) and Realtime
-# WebSocket (/v1/realtime) API behind an Nginx Bearer-auth reverse proxy.
+# Exposes an OpenAI-compatible HTTP (/v1/audio/transcriptions, /v1/models) API
+# powered by ONNX Runtime (NVIDIA Parakeet TDT 0.6B v3 + Silero VAD) and
+# Faster-Whisper behind an Nginx Bearer-auth reverse proxy.
 #
 # Local CPU:
-#   docker compose up -d
+#   docker compose up -d --build --remove-orphans
 #
 # Local CPU attached to logos-core's Docker network (http://logos-transcriber:8000):
-#   docker compose -f docker-compose.yml -f docker-compose.logos-net.yml up -d
+#   docker compose -f docker-compose.yml -f docker-compose.logos-net.yml up -d --build --remove-orphans
 #
 # Dedicated NVIDIA GPU server:
-#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build --remove-orphans
 
 services:
-  speaches:
-    image: ${SPEACHES_IMAGE:-ghcr.io/speaches-ai/speaches:latest-cpu}
-    container_name: logos-transcriber-speaches
+  asr:
+    build:
+      context: ./asr
+      args:
+        DEVICE: cpu
+    image: logos-transcriber-asr:cpu
+    container_name: logos-transcriber-asr
     restart: unless-stopped
     environment:
-      # Required by Speaches's /v1/realtime handler when it calls its internal
-      # /v1/audio/transcriptions endpoint. Auth is enforced by the proxy below
-      # because Speaches's built-in API_KEY breaks WebSocket upgrades.
-      LOOPBACK_HOST_URL: http://127.0.0.1:8000
-      WHISPER__INFERENCE_DEVICE: ${WHISPER__INFERENCE_DEVICE:-cpu}
-      WHISPER__COMPUTE_TYPE: ${WHISPER__COMPUTE_TYPE:-int8}
-      WHISPER__CPU_THREADS: ${WHISPER__CPU_THREADS:-8}
-      WHISPER__TTL: ${WHISPER__TTL:-300}
-      STT_MODEL_TTL: ${STT_MODEL_TTL:-300}
+      ASR_MODEL: ${ASR_MODEL:-nvidia/parakeet-tdt-0.6b-v3}
+      ASR_DEVICE: ${ASR_DEVICE:-cpu}
+      ASR_QUANTIZATION: ${ASR_QUANTIZATION:-auto}
+      ASR_CPU_THREADS: ${ASR_CPU_THREADS:-8}
+      ASR_MODEL_TTL: ${ASR_MODEL_TTL:-600}
+      ASR_MAX_CONCURRENCY: ${ASR_MAX_CONCURRENCY:-2}
+      ASR_BATCH_SIZE: ${ASR_BATCH_SIZE:-4}
+      ASR_PRELOAD: ${ASR_PRELOAD:-false}
+      ASR_AUTO_DOWNLOAD: ${ASR_AUTO_DOWNLOAD:-true}
+      ASR_MIN_AVG_LOGPROB: ${ASR_MIN_AVG_LOGPROB:--0.72}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-auto}
+      VAD_THRESHOLD: ${VAD_THRESHOLD:-0.55}
+      VAD_MIN_SPEECH_MS: ${VAD_MIN_SPEECH_MS:-300}
+      VAD_MIN_SILENCE_MS: ${VAD_MIN_SILENCE_MS:-600}
+      VAD_SPEECH_PAD_MS: ${VAD_SPEECH_PAD_MS:-200}
+      VAD_MAX_SPEECH_S: ${VAD_MAX_SPEECH_S:-22}
+      HF_TOKEN: ${HF_TOKEN:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      PRELOAD_MODELS: ${PRELOAD_MODELS:-[]}
     volumes:
-      - transcriber_hf_cache:/home/ubuntu/.cache/huggingface/hub
+      - transcriber_hf_cache:/home/transcriber/.cache/huggingface/hub
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -42,7 +54,7 @@ services:
     container_name: logos-transcriber
     restart: unless-stopped
     depends_on:
-      speaches:
+      asr:
         condition: service_healthy
     ports:
       - "${TRANSCRIBER_BIND:-127.0.0.1}:${TRANSCRIBER_PORT:-8099}:8000"

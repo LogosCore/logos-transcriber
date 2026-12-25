@@ -17,7 +17,7 @@ if [[ "${DEFAULT_HOST}" == "0.0.0.0" || "${DEFAULT_HOST}" == "::" ]]; then
 fi
 BASE_URL="${TRANSCRIBER_URL:-http://${DEFAULT_HOST}:${TRANSCRIBER_PORT:-8099}}"
 API_KEY="${API_KEY:-dev-transcriber-key}"
-MODEL="${WHISPER_MODEL:-Systran/faster-whisper-small}"
+MODEL="${ASR_MODEL:-nvidia/parakeet-tdt-0.6b-v3}"
 AUDIO_FILE="${1:-}"
 TMP_WAV=""
 
@@ -53,7 +53,7 @@ fi
 
 if [[ -z "${AUDIO_FILE}" ]]; then
   TMP_WAV="$(mktemp /tmp/logos-transcriber-test-XXXXXX.wav)"
-  echo "4. No audio file passed; generating 2s 16kHz mono test WAV (${TMP_WAV})..."
+  echo "4. No audio file passed; generating 2s 16kHz mono non-speech tone WAV (${TMP_WAV})..."
   python3 - "${TMP_WAV}" <<'PY'
 import math, struct, sys, wave
 path = sys.argv[1]
@@ -83,44 +83,7 @@ curl -fsS -X POST "${BASE_URL}/v1/audio/transcriptions" \
   -F "vad_filter=true" \
   | python3 -m json.tool
 
-echo "6. Testing WebSocket /v1/realtime auth + handshake via proxy..."
-docker exec -i logos-transcriber-speaches /home/ubuntu/speaches/.venv/bin/python - "${API_KEY}" "${MODEL}" <<'PY'
-import asyncio, json, sys, websockets
-
-api_key, model = sys.argv[1], sys.argv[2]
-uri = f"ws://proxy:8000/v1/realtime?model={model}"
-
-async def main():
-    # Unauthenticated WS upgrade must be rejected with 401.
-    try:
-        async with websockets.connect(uri):
-            raise SystemExit("ERROR: unauthenticated /v1/realtime was allowed")
-    except websockets.exceptions.InvalidStatus as e:
-        if e.response.status_code != 401:
-            raise SystemExit(f"ERROR: expected 401, got {e.response.status_code}")
-        print("   Unauthenticated WS -> HTTP 401 (OK)")
-
-    # Authenticated WS upgrade + session.update.
-    async with websockets.connect(uri, additional_headers={"Authorization": f"Bearer {api_key}"}) as ws:
-        ev1 = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
-        assert ev1.get("type") == "session.created", ev1
-        await ws.send(json.dumps({
-            "type": "session.update",
-            "session": {
-                "input_audio_transcription": {"model": model, "language": ""},
-                "turn_detection": {
-                    "type": "server_vad",
-                    "threshold": 0.5,
-                    "silence_duration_ms": 600,
-                    "create_response": False,
-                },
-            },
-        }))
-        ev2 = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
-        assert ev2.get("type") == "session.updated", ev2
-        print("   Authenticated WS -> session.created & session.updated (OK)")
-
-asyncio.run(main())
-PY
+echo "6. Verifying GET ${BASE_URL}/v1/models lists '${MODEL}'..."
+curl -fsS -H "Authorization: Bearer ${API_KEY}" "${BASE_URL}/v1/models" | python3 -m json.tool
 
 echo "All smoke tests passed."

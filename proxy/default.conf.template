@@ -1,8 +1,3 @@
-map $http_upgrade $connection_upgrade {
-    default upgrade;
-    ''      close;
-}
-
 server {
     listen 8000;
     server_name _;
@@ -12,30 +7,26 @@ server {
 
     # Unauthenticated liveness probe for Docker / load balancers.
     location = /health {
-        proxy_pass http://speaches:8000/health;
+        proxy_pass http://asr:8000/health;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
     }
 
-    # All API and realtime WebSocket endpoints require Bearer auth.
+    # All API endpoints require Bearer auth.
     location / {
         default_type application/json;
         if ($http_authorization != "Bearer ${API_KEY}") {
             return 401 '{"error":{"message":"Unauthorized","type":"authentication_error"}}';
         }
 
-        proxy_pass http://speaches:8000;
+        proxy_pass http://asr:8000;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
 
-        # WebSocket upgrade support for /v1/realtime.
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-
-        # Long timeouts for live WebSocket streams and long recordings.
+        # Long timeouts for model downloads and long recordings.
         proxy_connect_timeout 30s;
         proxy_send_timeout 3600s;
         proxy_read_timeout 3600s;

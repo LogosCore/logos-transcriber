@@ -1,16 +1,21 @@
 # NVIDIA GPU override for deploying on a dedicated GPU server:
-#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build --remove-orphans
 
 services:
-  speaches:
-    image: ${SPEACHES_GPU_IMAGE:-ghcr.io/speaches-ai/speaches:latest-cuda}
+  asr:
+    build:
+      context: ./asr
+      args:
+        DEVICE: cuda
+    image: logos-transcriber-asr:cuda
     environment:
-      WHISPER__INFERENCE_DEVICE: cuda
-      WHISPER__COMPUTE_TYPE: ${WHISPER__GPU_COMPUTE_TYPE:-int8_float16}
-      # Keep the Whisper model resident in GPU VRAM (-1 = never unload on idle)
-      # so live audio chunks don't hit a multi-second cold-reload stall.
-      WHISPER__TTL: ${WHISPER__GPU_TTL:--1}
-      STT_MODEL_TTL: ${WHISPER__GPU_TTL:--1}
+      ASR_DEVICE: cuda
+      ASR_QUANTIZATION: ${ASR_GPU_QUANTIZATION:-fp16}
+      # Keep the ASR model resident in GPU VRAM (-1 = never unload on idle)
+      # so live audio chunks never hit a cold-reload stall.
+      ASR_MODEL_TTL: ${ASR_GPU_TTL:--1}
+      ASR_PRELOAD: ${ASR_GPU_PRELOAD:-true}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_GPU_COMPUTE_TYPE:-int8_float16}
     deploy:
       resources:
         reservations:
