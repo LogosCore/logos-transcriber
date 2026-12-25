@@ -3,7 +3,8 @@
 -include .env
 export
 
-BASE_URL := http://127.0.0.1:$(TRANSCRIBER_PORT)
+TRANSCRIBER_HOST := $(if $(filter-out 0.0.0.0 ::,$(TRANSCRIBER_BIND)),$(TRANSCRIBER_BIND),127.0.0.1)
+BASE_URL := http://$(TRANSCRIBER_HOST):$(TRANSCRIBER_PORT)
 
 up:
 	docker compose up -d

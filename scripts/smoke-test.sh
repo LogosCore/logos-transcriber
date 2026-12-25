@@ -11,7 +11,11 @@ if [[ -f "${ROOT_DIR}/.env" ]]; then
   set +a
 fi
 
-BASE_URL="${TRANSCRIBER_URL:-http://127.0.0.1:${TRANSCRIBER_PORT:-8099}}"
+DEFAULT_HOST="${TRANSCRIBER_BIND:-127.0.0.1}"
+if [[ "${DEFAULT_HOST}" == "0.0.0.0" || "${DEFAULT_HOST}" == "::" ]]; then
+  DEFAULT_HOST="127.0.0.1"
+fi
+BASE_URL="${TRANSCRIBER_URL:-http://${DEFAULT_HOST}:${TRANSCRIBER_PORT:-8099}}"
 API_KEY="${API_KEY:-dev-transcriber-key}"
 MODEL="${WHISPER_MODEL:-Systran/faster-whisper-small}"
 AUDIO_FILE="${1:-}"
