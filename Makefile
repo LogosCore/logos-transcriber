@@ -28,8 +28,12 @@ models:
 	@curl -fsS -H "Authorization: Bearer $(API_KEY)" $(BASE_URL)/v1/models | python3 -m json.tool
 
 download-model:
-	@echo "Downloading $(WHISPER_MODEL) into speaches container..."
-	@curl -fsS -X POST -H "Authorization: Bearer $(API_KEY)" "$(BASE_URL)/v1/models/$(WHISPER_MODEL)" && echo ""
+	@if curl -fsS -o /dev/null -H "Authorization: Bearer $(API_KEY)" "$(BASE_URL)/v1/models/$(WHISPER_MODEL)" 2>/dev/null; then \
+		echo "Model '$(WHISPER_MODEL)' is already installed locally."; \
+	else \
+		echo "Downloading $(WHISPER_MODEL) into speaches container..."; \
+		curl -fsS -X POST -H "Authorization: Bearer $(API_KEY)" "$(BASE_URL)/v1/models/$(WHISPER_MODEL)" && echo ""; \
+	fi
 
 test-smoke:
 	@./scripts/smoke-test.sh $(FILE)

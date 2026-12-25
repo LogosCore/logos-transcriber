@@ -42,10 +42,14 @@ if [[ "${UNAUTH_CODE}" != "401" || "${BAD_CODE}" != "401" ]]; then
 fi
 
 echo "3. Ensuring model '${MODEL}' is installed..."
-curl -fsS -X POST \
-  -H "Authorization: Bearer ${API_KEY}" \
-  "${BASE_URL}/v1/models/${MODEL}" >/dev/null
-echo "   Model ready."
+if curl -fsS -o /dev/null -H "Authorization: Bearer ${API_KEY}" "${BASE_URL}/v1/models/${MODEL}" 2>/dev/null; then
+  echo "   Model already installed locally."
+else
+  curl -fsS -X POST \
+    -H "Authorization: Bearer ${API_KEY}" \
+    "${BASE_URL}/v1/models/${MODEL}" >/dev/null
+  echo "   Model downloaded and ready."
+fi
 
 if [[ -z "${AUDIO_FILE}" ]]; then
   TMP_WAV="$(mktemp /tmp/logos-transcriber-test-XXXXXX.wav)"

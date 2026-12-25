@@ -1,6 +1,6 @@
 # logos-transcriber
 
-Standalone, self-hosted Speech-to-Text (STT) server for **Logos** — supporting both **live audio stream transcription** (`/v1/realtime` WebSocket) and **batch recording transcription** (`/v1/audio/transcriptions` HTTP).
+Standalone, self-hosted Speech-to-Text (STT) server for **Logos** — supporting both **live audio stream transcription** (pause-aligned 16 kHz WAV chunks) and **batch recording transcription** via the OpenAI-compatible `/v1/audio/transcriptions` API.
 
 Powered by [Speaches](https://github.com/speaches-ai/speaches) (`faster-whisper` + built-in Silero VAD) behind an Nginx reverse proxy that enforces `Authorization: Bearer <API_KEY>` across both HTTP and WebSocket endpoints.
 
