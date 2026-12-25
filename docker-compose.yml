@@ -1,27 +1,25 @@
-# Separate self-hosted Speech-to-Text (STT) stack for testing and remote GPU deployment.
+# Standalone self-hosted Speech-to-Text (STT) stack for Logos.
+# Exposes an OpenAI-compatible HTTP (/v1/audio/transcriptions) and Realtime
+# WebSocket (/v1/realtime) API behind an Nginx Bearer-auth reverse proxy.
 #
-# Local CPU test:
+# Local CPU:
 #   docker compose up -d
 #
-# Local CPU test attached to logos-core's Docker network (reachable as http://logos-transcriber:8000/v1):
+# Local CPU attached to logos-core's Docker network (http://logos-transcriber:8000):
 #   docker compose -f docker-compose.yml -f docker-compose.logos-net.yml up -d
 #
-# Remote NVIDIA GPU server:
+# Dedicated NVIDIA GPU server:
 #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 
 services:
-  transcriber:
+  speaches:
     image: ${SPEACHES_IMAGE:-ghcr.io/speaches-ai/speaches:latest-cpu}
-    container_name: logos-transcriber
+    container_name: logos-transcriber-speaches
     restart: unless-stopped
-    ports:
-      - "${TRANSCRIBER_BIND:-127.0.0.1}:${TRANSCRIBER_PORT:-8099}:8000"
     environment:
-      # Note: Speaches's built-in API_KEY uses FastAPI HTTPBearer which breaks
-      # WebSocket /v1/realtime upgrades (HTTP 500). Leave empty here and enforce
-      # Bearer auth + TLS at a reverse proxy (Nginx/Caddy) on remote GPU hosts.
-      # LOOPBACK_HOST_URL is required by Speaches's /v1/realtime handler when it
-      # calls its own internal /v1/audio/transcriptions endpoint.
+      # Required by Speaches's /v1/realtime handler when it calls its internal
+      # /v1/audio/transcriptions endpoint. Auth is enforced by the proxy below
+      # because Speaches's built-in API_KEY breaks WebSocket upgrades.
       LOOPBACK_HOST_URL: http://127.0.0.1:8000
       WHISPER__INFERENCE_DEVICE: ${WHISPER__INFERENCE_DEVICE:-cpu}
       WHISPER__COMPUTE_TYPE: ${WHISPER__COMPUTE_TYPE:-int8}
@@ -29,8 +27,6 @@ services:
       WHISPER__TTL: ${WHISPER__TTL:-300}
       STT_MODEL_TTL: ${STT_MODEL_TTL:-300}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      # Preload disabled by default so the container becomes healthy immediately;
-      # run `make download-model` (or set PRELOAD_MODELS) to pull the model.
       PRELOAD_MODELS: ${PRELOAD_MODELS:-[]}
     volumes:
       - transcriber_hf_cache:/home/ubuntu/.cache/huggingface/hub
@@ -40,6 +36,26 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: logos-transcriber
+    restart: unless-stopped
+    depends_on:
+      speaches:
+        condition: service_healthy
+    ports:
+      - "${TRANSCRIBER_BIND:-127.0.0.1}:${TRANSCRIBER_PORT:-8099}:8000"
+    environment:
+      API_KEY: ${API_KEY:?set API_KEY in .env}
+      NGINX_ENVSUBST_FILTER: "^API_KEY$"
+    volumes:
+      - ./proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
 volumes:
   transcriber_hf_cache:

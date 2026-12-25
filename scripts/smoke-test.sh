@@ -28,9 +28,14 @@ echo "1. Checking /health at ${BASE_URL}..."
 curl -fsS "${BASE_URL}/health"
 echo ""
 
-echo "2. Checking /v1/models..."
-curl -fsS -H "Authorization: Bearer ${API_KEY}" "${BASE_URL}/v1/models" >/dev/null
-echo "   OK"
+echo "2. Verifying Bearer auth enforcement (expect HTTP 401 without/wrong token)..."
+UNAUTH_CODE="$(curl -s -o /dev/null -w '%{http_code}' "${BASE_URL}/v1/models")"
+BAD_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer wrong-token" "${BASE_URL}/v1/models")"
+echo "   No token -> HTTP ${UNAUTH_CODE}, wrong token -> HTTP ${BAD_CODE}"
+if [[ "${UNAUTH_CODE}" != "401" || "${BAD_CODE}" != "401" ]]; then
+  echo "   ERROR: Expected HTTP 401 for unauthenticated requests" >&2
+  exit 1
+fi
 
 echo "3. Ensuring model '${MODEL}' is installed..."
 curl -fsS -X POST \
@@ -50,7 +55,6 @@ with wave.open(path, "wb") as w:
     w.setnchannels(1)
     w.setsampwidth(2)
     w.setframerate(rate)
-    # 1s silence + 1s quiet 440Hz tone (verifies end-to-end decoding + VAD/ASR path)
     frames = bytearray()
     for i in range(rate * secs):
         val = 0 if i < rate else int(1200 * math.sin(2 * math.pi * 440 * i / rate))
@@ -62,7 +66,7 @@ else
   echo "4. Using provided audio file: ${AUDIO_FILE}"
 fi
 
-echo "5. Calling POST ${BASE_URL}/v1/audio/transcriptions (model=${MODEL}, verbose_json, vad_filter=true)..."
+echo "5. Testing POST ${BASE_URL}/v1/audio/transcriptions (model=${MODEL}, verbose_json, vad_filter=true)..."
 curl -fsS -X POST "${BASE_URL}/v1/audio/transcriptions" \
   -H "Authorization: Bearer ${API_KEY}" \
   -F "file=@${AUDIO_FILE}" \
@@ -71,4 +75,44 @@ curl -fsS -X POST "${BASE_URL}/v1/audio/transcriptions" \
   -F "vad_filter=true" \
   | python3 -m json.tool
 
-echo "Smoke test passed."
+echo "6. Testing WebSocket /v1/realtime auth + handshake via proxy..."
+docker exec -i logos-transcriber-speaches /home/ubuntu/speaches/.venv/bin/python - "${API_KEY}" "${MODEL}" <<'PY'
+import asyncio, json, sys, websockets
+
+api_key, model = sys.argv[1], sys.argv[2]
+uri = f"ws://proxy:8000/v1/realtime?model={model}"
+
+async def main():
+    # Unauthenticated WS upgrade must be rejected with 401.
+    try:
+        async with websockets.connect(uri):
+            raise SystemExit("ERROR: unauthenticated /v1/realtime was allowed")
+    except websockets.exceptions.InvalidStatus as e:
+        if e.response.status_code != 401:
+            raise SystemExit(f"ERROR: expected 401, got {e.response.status_code}")
+        print("   Unauthenticated WS -> HTTP 401 (OK)")
+
+    # Authenticated WS upgrade + session.update.
+    async with websockets.connect(uri, additional_headers={"Authorization": f"Bearer {api_key}"}) as ws:
+        ev1 = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+        assert ev1.get("type") == "session.created", ev1
+        await ws.send(json.dumps({
+            "type": "session.update",
+            "session": {
+                "input_audio_transcription": {"model": model, "language": ""},
+                "turn_detection": {
+                    "type": "server_vad",
+                    "threshold": 0.5,
+                    "silence_duration_ms": 600,
+                    "create_response": False,
+                },
+            },
+        }))
+        ev2 = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+        assert ev2.get("type") == "session.updated", ev2
+        print("   Authenticated WS -> session.created & session.updated (OK)")
+
+asyncio.run(main())
+PY
+
+echo "All smoke tests passed."

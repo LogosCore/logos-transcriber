@@ -1,11 +1,11 @@
-# Attaches the test transcriber container to the local logos-core Docker network
-# so logos-core-dev can call it at http://logos-transcriber:8000/v1.
+# Attaches the transcriber proxy to the local logos-core Docker network
+# so logos-core-dev can reach it at http://logos-transcriber:8000.
 #
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.logos-net.yml up -d
 
 services:
-  transcriber:
+  proxy:
     networks:
       - default
       - logos-core_logos

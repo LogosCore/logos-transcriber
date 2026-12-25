@@ -2,7 +2,7 @@
 #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 
 services:
-  transcriber:
+  speaches:
     image: ${SPEACHES_GPU_IMAGE:-ghcr.io/speaches-ai/speaches:latest-cuda}
     environment:
       WHISPER__INFERENCE_DEVICE: cuda
