@@ -1,3 +1,30 @@
+# Build libtinyasr.so (dkaraush/tinyasr C-API) in an isolated Rust stage so the
+# final Python runtime image carries zero Rust toolchain overhead.
+FROM rust:1-slim-bookworm AS tinyasr-builder
+
+ARG TINYASR_REPO=https://github.com/dkaraush/tinyasr.git
+ARG TINYASR_REF=39021c5372df3d311c9968583c60331e03ab097b
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+# Partial sparse checkout: dkaraush/tinyasr stores ~1.3 GB of model/demo assets in
+# other directories, while building libtinyasr.so only needs Cargo.toml, src/, include/.
+WORKDIR /src/tinyasr
+RUN git init \
+    && git remote add origin "${TINYASR_REPO}" \
+    && git config core.sparseCheckout true \
+    && printf '/Cargo.toml\n/src/\n/include/\n' > .git/info/sparse-checkout \
+    && git fetch --depth 1 --filter=blob:none origin "${TINYASR_REF}" \
+    && git checkout --detach FETCH_HEAD \
+    && cargo build --release --features c-api \
+    && mkdir -p /out \
+    && cc -shared -o /out/libtinyasr.so \
+        -Wl,--whole-archive target/release/libtinyasr.a -Wl,--no-whole-archive \
+        -lm -lpthread -ldl
+
 FROM python:3.12-slim-bookworm
 
 ARG DEVICE=cpu
@@ -13,10 +40,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
     HF_HUB_DISABLE_SHARED_BLOBS=1 \
     HF_XET_HIGH_PERFORMANCE=1
 
+COPY --from=tinyasr-builder /out/libtinyasr.so /usr/local/lib/libtinyasr.so
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     ffmpeg \
+    && ldconfig \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python3 -m venv /opt/venv \

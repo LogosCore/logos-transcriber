@@ -51,6 +51,7 @@ make test-smoke
 | `nvidia/canary-1b-v2` | `onnx-asr` | ~1.1 GB / ~2.1 GB | 1B FastConformer+AED across 25 European langs (requires explicit `TRANSCRIBER_LANGUAGE`) |
 | `Systran/faster-whisper-large-v2` | `faster-whisper` | ~1.6 GB / ~3.1 GB | 99+ languages; runs with `condition_on_previous_text=False` to curb hallucinations |
 | `deepdml/faster-whisper-large-v3-turbo-ct2` | `faster-whisper` | ~0.9 GB / ~1.6 GB | 99+ languages; fast 4-layer decoder Whisper Turbo |
+| `TelegramMessenger/TinyASR/en-ru-uk` *(alias `tinyasr`)* | `tinyasr` | ~31 MiB (~46 MB RAM, CPU) | Ultra-lightweight INT4 pack (`en`, `ru`, `uk`) + `tinylid` + Silero VAD; any of the 38 packs on `TelegramMessenger/TinyASR` works via `tinyasr/<pack>` (GPL-3.0) |
 
 > **TLS note:** When exposing `logos-transcriber` over a network, terminate TLS in front of `127.0.0.1:8099` (e.g. Caddy, Nginx, or Traefik) or place it on a private WireGuard/Tailscale network.
 

@@ -1,4 +1,4 @@
-"""Multi-engine ASR manager: ONNX Runtime (Parakeet TDT v3 / Canary + Silero VAD) and Faster-Whisper."""
+"""Multi-engine ASR manager: ONNX Runtime (Parakeet TDT v3 / Canary + Silero VAD), TinyASR (INT4), and Faster-Whisper."""
 
 from __future__ import annotations
 
@@ -25,6 +25,13 @@ from onnx_asr.utils import LanguageNotSupportedError
 
 from app.config import Settings
 from app.langid import detect_language_code
+from app.tinyasr_engine import (
+    TINYASR_HF_REPO,
+    TinyAsrRunner,
+    TinyLidRunner,
+    download_and_gunzip_hf_file,
+    group_words_into_segments,
+)
 
 logger = logging.getLogger("logos_transcriber.engines")
 
@@ -38,7 +45,7 @@ PARAKEET_V3_LANGUAGES = [
 @dataclass(frozen=True)
 class ModelEntry:
     canonical_id: str
-    engine: Literal["onnx", "whisper"]
+    engine: Literal["onnx", "whisper", "tinyasr"]
     owned_by: str
     languages: list[str]
     onnx_model: str = ""
@@ -46,6 +53,7 @@ class ModelEntry:
     subfolder: str | None = None
     fixed_quantization: str | None = None
     takes_language: bool = False
+    tinyasr_pack: str = ""
     description: str = ""
 
 
@@ -133,6 +141,42 @@ _CURATED_MODELS: tuple[ModelEntry, ...] = (
         languages=["multilingual"],
         description="Faster-Whisper Small (CTranslate2 lightweight baseline)",
     ),
+    ModelEntry(
+        canonical_id="TelegramMessenger/TinyASR/en-ru-uk",
+        engine="tinyasr",
+        owned_by="TelegramMessenger",
+        languages=["en", "ru", "uk"],
+        repo_id=TINYASR_HF_REPO,
+        tinyasr_pack="en-ru-uk",
+        description="Telegram TinyASR INT4 (31 MiB pack, ~46 MB RAM, en/ru/uk + tinylid + Silero VAD, GPL-3.0)",
+    ),
+    ModelEntry(
+        canonical_id="TelegramMessenger/TinyASR/en-es-it-pt",
+        engine="tinyasr",
+        owned_by="TelegramMessenger",
+        languages=["en", "es", "it", "pt"],
+        repo_id=TINYASR_HF_REPO,
+        tinyasr_pack="en-es-it-pt",
+        description="Telegram TinyASR INT4 (30 MiB pack, en/es/it/pt + tinylid + Silero VAD, GPL-3.0)",
+    ),
+    ModelEntry(
+        canonical_id="TelegramMessenger/TinyASR/fr-de",
+        engine="tinyasr",
+        owned_by="TelegramMessenger",
+        languages=["fr", "de"],
+        repo_id=TINYASR_HF_REPO,
+        tinyasr_pack="fr-de",
+        description="Telegram TinyASR INT4 (30 MiB pack, fr/de + tinylid + Silero VAD, GPL-3.0)",
+    ),
+    ModelEntry(
+        canonical_id="TelegramMessenger/TinyASR/pl-cs-sk",
+        engine="tinyasr",
+        owned_by="TelegramMessenger",
+        languages=["pl", "cs", "sk"],
+        repo_id=TINYASR_HF_REPO,
+        tinyasr_pack="pl-cs-sk",
+        description="Telegram TinyASR INT4 (30 MiB pack, pl/cs/sk + tinylid + Silero VAD, GPL-3.0)",
+    ),
 )
 
 _ALIASES: dict[str, str] = {
@@ -152,6 +196,12 @@ _ALIASES: dict[str, str] = {
     "parakeet-tdt-0.6b-v2": "nvidia/parakeet-tdt-0.6b-v2",
     "nemo-parakeet-tdt-0.6b-v2": "nvidia/parakeet-tdt-0.6b-v2",
     "istupakov/parakeet-tdt-0.6b-v2-onnx": "nvidia/parakeet-tdt-0.6b-v2",
+    "telegrammessenger/tinyasr": "TelegramMessenger/TinyASR/en-ru-uk",
+    "tinyasr": "TelegramMessenger/TinyASR/en-ru-uk",
+    "tinyasr/en-ru-uk": "TelegramMessenger/TinyASR/en-ru-uk",
+    "tinyasr/en-es-it-pt": "TelegramMessenger/TinyASR/en-es-it-pt",
+    "tinyasr/fr-de": "TelegramMessenger/TinyASR/fr-de",
+    "tinyasr/pl-cs-sk": "TelegramMessenger/TinyASR/pl-cs-sk",
 }
 
 _CURATED_BY_ID: dict[str, ModelEntry] = {m.canonical_id: m for m in _CURATED_MODELS}
@@ -173,11 +223,38 @@ _BUILTIN_ONNX_NAMES = {
 }
 
 
+_TINYASR_PACK_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
 def resolve_entry(model_id: str) -> ModelEntry:
     raw = model_id.strip()
     canonical = _ALIASES.get(raw, _ALIASES.get(raw.lower(), raw))
     if canonical in _CURATED_BY_ID:
         return _CURATED_BY_ID[canonical]
+
+    # Dynamic TelegramMessenger/TinyASR/<pack> or tinyasr/<pack> (any of the 38 HF packs).
+    lower = canonical.lower()
+    pack = ""
+    if lower.startswith("telegrammessenger/tinyasr/"):
+        pack = canonical.split("/", 2)[2].strip()
+    elif lower.startswith("tinyasr/"):
+        pack = canonical.split("/", 1)[1].strip()
+    if pack:
+        pack = pack.removesuffix(".tzf.gz").removesuffix(".tzf")
+        if not _TINYASR_PACK_RE.match(pack):
+            raise ValueError(f"Invalid TinyASR pack name: '{pack}'")
+        cid = f"TelegramMessenger/TinyASR/{pack}"
+        if cid in _CURATED_BY_ID:
+            return _CURATED_BY_ID[cid]
+        return ModelEntry(
+            canonical_id=cid,
+            engine="tinyasr",
+            owned_by="TelegramMessenger",
+            languages=pack.split("-"),
+            repo_id=TINYASR_HF_REPO,
+            tinyasr_pack=pack,
+            description=f"Telegram TinyASR INT4 pack '{pack}' (GPL-3.0)",
+        )
     if canonical in _BUILTIN_ONNX_NAMES:
         return ModelEntry(
             canonical_id=canonical,
@@ -232,6 +309,7 @@ class EngineManager:
         self._download_locks: dict[str, threading.Lock] = {}
         self._loaded: dict[str, _LoadedModel] = {}
         self._vad: Any | None = None
+        self._tinylid: TinyLidRunner | None = None
 
         logger.info(
             "Initialized EngineManager: default_model=%s device=%s ort_providers=%s available_ort=%s quantization=%s ttl=%ss",
@@ -307,6 +385,20 @@ class EngineManager:
     def _onnx_vad_dir(self) -> Path:
         return self._onnx_cache_root() / "silero-vad"
 
+    @staticmethod
+    def _tinyasr_cache_root() -> Path:
+        hub_cache = Path(os.environ.get("HF_HUB_CACHE", "/home/transcriber/.cache/huggingface/hub"))
+        return hub_cache / "tinyasr-local"
+
+    def _tinyasr_pack_path(self, pack: str) -> Path:
+        return self._tinyasr_cache_root() / f"{pack}.tzf"
+
+    def _tinyasr_vad_path(self) -> Path:
+        return self._tinyasr_cache_root() / "silero_vad.onnx"
+
+    def _tinyasr_lid_path(self) -> Path:
+        return self._tinyasr_cache_root() / "tinylid.bin"
+
     def _effective_whisper_compute_type(self) -> str:
         ct = self.cfg.whisper_compute_type.strip().lower()
         if ct and ct != "auto":
@@ -366,6 +458,15 @@ class EngineManager:
                     return True, entry, (max(mtimes) if mtimes else int(time.time()))
                 except Exception:  # noqa: BLE001
                     continue
+            return False, entry, 0
+
+        if entry.engine == "tinyasr":
+            pack_path = self._tinyasr_pack_path(entry.tinyasr_pack)
+            vad_path = self._tinyasr_vad_path()
+            lid_path = self._tinyasr_lid_path()
+            if pack_path.is_file() and vad_path.is_file() and lid_path.is_file():
+                mtimes = [int(p.stat().st_mtime) for p in (pack_path, vad_path, lid_path)]
+                return True, entry, max(mtimes)
             return False, entry, 0
 
         # faster-whisper model check in local HF cache
@@ -446,6 +547,22 @@ class EngineManager:
                         raise
                 mtimes = [int(p.stat().st_mtime) for p in files.values() if p.exists()]
                 created = max(mtimes) if mtimes else int(time.time())
+            elif entry.engine == "tinyasr":
+                pack = entry.tinyasr_pack
+                pack_path = self._tinyasr_pack_path(pack)
+                vad_path = self._tinyasr_vad_path()
+                lid_path = self._tinyasr_lid_path()
+                logger.info(
+                    "Downloading TinyASR pack '%s' (%s) + tinylid + silero_vad into %s...",
+                    pack,
+                    TINYASR_HF_REPO,
+                    self._tinyasr_cache_root(),
+                )
+                download_and_gunzip_hf_file("models/silero_vad.onnx.gz", vad_path)
+                download_and_gunzip_hf_file("models/tinylid.bin.gz", lid_path)
+                download_and_gunzip_hf_file(f"models/{pack}.tzf.gz", pack_path)
+                mtimes = [int(p.stat().st_mtime) for p in (pack_path, vad_path, lid_path)]
+                created = max(mtimes)
             else:
                 logger.info("Downloading Faster-Whisper model '%s'...", entry.canonical_id)
                 local_dir = Path(fw_utils.download_model(entry.canonical_id, local_files_only=False))
@@ -479,6 +596,18 @@ class EngineManager:
                     providers=["CPUExecutionProvider"],
                 )
             return self._vad
+
+    def _get_or_load_tinylid(self) -> TinyLidRunner:
+        with self._lock:
+            if self._tinylid is None:
+                vad_path = self._tinyasr_vad_path()
+                lid_path = self._tinyasr_lid_path()
+                if not vad_path.is_file():
+                    download_and_gunzip_hf_file("models/silero_vad.onnx.gz", vad_path)
+                if not lid_path.is_file():
+                    download_and_gunzip_hf_file("models/tinylid.bin.gz", lid_path)
+                self._tinylid = TinyLidRunner(lid_path, vad_path, threads=self.cfg.asr_cpu_threads)
+            return self._tinylid
 
     def _get_or_load(self, entry: ModelEntry) -> _LoadedModel:
         with self._lock:
@@ -521,6 +650,10 @@ class EngineManager:
                     providers=self.providers,
                     preprocessor_config={"use_numpy_preprocessors": True},
                 )
+            elif entry.engine == "tinyasr":
+                pack_path = self._tinyasr_pack_path(entry.tinyasr_pack)
+                vad_path = self._tinyasr_vad_path()
+                runner = TinyAsrRunner(pack_path, vad_path, threads=self.cfg.asr_cpu_threads)
             else:
                 compute_type = self._effective_whisper_compute_type()
                 runner = WhisperModel(
@@ -549,6 +682,8 @@ class EngineManager:
                 self._get_or_load(entry)
                 if entry.engine == "onnx":
                     self._get_or_load_vad()
+                elif entry.engine == "tinyasr":
+                    self._get_or_load_tinylid()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Preload of '%s' skipped: %s", entry.canonical_id, exc)
 
@@ -591,6 +726,14 @@ class EngineManager:
             loaded.last_used = time.monotonic()
             if entry.engine == "onnx":
                 return self._transcribe_onnx(loaded, waveform, duration_s, language=language, vad_filter=vad_filter)
+            if entry.engine == "tinyasr":
+                return self._transcribe_tinyasr(
+                    loaded,
+                    waveform,
+                    duration_s,
+                    language=language,
+                    prompt=prompt,
+                )
             return self._transcribe_whisper(
                 loaded,
                 waveform,
@@ -777,5 +920,57 @@ class EngineManager:
             language=(info.language or clean_lang or ""),
             duration=round(float(info.duration or duration_s), 3),
             text=" ".join(texts).strip(),
+            segments=segments,
+        )
+
+    def _transcribe_tinyasr(
+        self,
+        loaded: _LoadedModel,
+        waveform: npt.NDArray[np.float32],
+        duration_s: float,
+        *,
+        language: str | None,
+        prompt: str | None,
+    ) -> TranscriptionOut:
+        runner: TinyAsrRunner = loaded.runner
+        clean_lang = (language or "").strip()
+
+        if clean_lang:
+            resolved_lang = runner.resolve_language(clean_lang)
+            if resolved_lang is None:
+                raise ValueError(
+                    f"Unsupported language '{clean_lang}' for TinyASR pack '{loaded.entry.tinyasr_pack}' "
+                    f"(supports: {', '.join(runner.languages)})"
+                )
+            target_lang = resolved_lang
+        elif len(runner.languages) == 1:
+            target_lang = runner.languages[0]
+        else:
+            lid = self._get_or_load_tinylid()
+            detected, _prob = lid.detect(waveform, runner.languages)
+            if not detected:
+                # tinylid's Silero VAD found no speech in the audio.
+                return TranscriptionOut(language="", duration=round(duration_s, 3), text="", segments=[])
+            target_lang = detected
+
+        words = runner.transcribe(waveform, target_lang, prompt=prompt)
+        grouped = group_words_into_segments(words)
+        segments = [
+            SegmentOut(
+                id=idx,
+                start=start_s,
+                end=end_s,
+                text=text,
+                avg_logprob=0.0,
+                no_speech_prob=0.0,
+                compression_ratio=_compression_ratio(text),
+            )
+            for idx, (start_s, end_s, text) in enumerate(grouped, start=1)
+        ]
+        full_text = " ".join(s.text for s in segments).strip()
+        return TranscriptionOut(
+            language=target_lang.lower(),
+            duration=round(duration_s, 3),
+            text=full_text,
             segments=segments,
         )
