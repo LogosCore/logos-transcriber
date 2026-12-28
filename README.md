@@ -35,12 +35,20 @@ API_KEY=<generate with: openssl rand -hex 32>
 ASR_MODEL=nvidia/parakeet-tdt-0.6b-v3
 ```
 
-Build, start the GPU stack, and download the model:
+Start the GPU stack (pulls prebuilt `ghcr.io/logoscore/logos-transcriber:cuda`, or use `make build-gpu` to build locally) and download the model:
 ```bash
 make up-gpu
 make download-model
 make test-smoke
 ```
+
+### Prebuilt Docker Images
+
+Published automatically to GHCR by GitHub Actions:
+- **CPU**: `ghcr.io/logoscore/logos-transcriber:cpu` (also `:latest`)
+- **NVIDIA GPU (CUDA)**: `ghcr.io/logoscore/logos-transcriber:cuda`
+
+Use `make pull` / `make pull-gpu` to update to the latest published image, or `make build` / `make build-gpu` to build from source.
 
 ### Supported Models
 

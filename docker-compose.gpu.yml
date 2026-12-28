@@ -1,5 +1,5 @@
 # NVIDIA GPU override for deploying on a dedicated GPU server:
-#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build --remove-orphans
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --remove-orphans
 
 services:
   asr:
@@ -7,7 +7,7 @@ services:
       context: ./asr
       args:
         DEVICE: cuda
-    image: logos-transcriber-asr:cuda
+    image: ${TRANSCRIBER_GPU_IMAGE:-ghcr.io/logoscore/logos-transcriber:cuda}
     environment:
       ASR_DEVICE: cuda
       # Use FP32 on CUDA (~2.5 GB VRAM): Parakeet TDT's FP16 export overflows

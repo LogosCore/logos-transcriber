@@ -1,4 +1,4 @@
-.PHONY: up up-logos up-gpu down logs health registry models download-model test-smoke
+.PHONY: up up-logos up-gpu build build-logos build-gpu pull pull-gpu down logs health registry models download-model test-smoke
 
 -include .env
 export
@@ -8,13 +8,28 @@ BASE_URL := http://$(TRANSCRIBER_HOST):$(TRANSCRIBER_PORT)
 MODEL := $(or $(ASR_MODEL),nvidia/parakeet-tdt-0.6b-v3)
 
 up:
-	docker compose up -d --build --remove-orphans
+	docker compose up -d --remove-orphans
 
 up-logos:
-	docker compose -f docker-compose.yml -f docker-compose.logos-net.yml up -d --build --remove-orphans
+	docker compose -f docker-compose.yml -f docker-compose.logos-net.yml up -d --remove-orphans
 
 up-gpu:
+	docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --remove-orphans
+
+build:
+	docker compose up -d --build --remove-orphans
+
+build-logos:
+	docker compose -f docker-compose.yml -f docker-compose.logos-net.yml up -d --build --remove-orphans
+
+build-gpu:
 	docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build --remove-orphans
+
+pull:
+	docker compose pull
+
+pull-gpu:
+	docker compose -f docker-compose.yml -f docker-compose.gpu.yml pull
 
 down:
 	docker compose -f docker-compose.yml -f docker-compose.logos-net.yml down --remove-orphans

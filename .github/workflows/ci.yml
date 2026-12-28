@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Validate Python, proxy, and Compose configs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Python syntax
+        run: python3 -m compileall -q asr/app
+
+      - name: Check shell scripts
+        run: bash -n scripts/smoke-test.sh
+
+      - name: Validate nginx proxy config
+        run: |
+          docker run --rm \
+            --add-host asr:127.0.0.1 \
+            -e API_KEY=ci-test-key \
+            -e NGINX_ENVSUBST_FILTER='^API_KEY$' \
+            -v "$PWD/proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro" \
+            --entrypoint sh nginx:1.27-alpine \
+            -c '/docker-entrypoint.d/20-envsubst-on-templates.sh && nginx -t'
+
+      - name: Validate Docker Compose files
+        env:
+          API_KEY: ci-test-key
+        run: |
+          docker compose config -q
+          docker compose -f docker-compose.yml -f docker-compose.gpu.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.logos-net.yml config -q

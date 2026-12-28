@@ -3,14 +3,14 @@
 # powered by ONNX Runtime (NVIDIA Parakeet TDT 0.6B v3 + Silero VAD) and
 # Faster-Whisper behind an Nginx Bearer-auth reverse proxy.
 #
-# Local CPU:
-#   docker compose up -d --build --remove-orphans
+# Local CPU (pulls prebuilt image; add --build to build locally):
+#   docker compose up -d --remove-orphans
 #
 # Local CPU attached to logos-core's Docker network (http://logos-transcriber:8000):
-#   docker compose -f docker-compose.yml -f docker-compose.logos-net.yml up -d --build --remove-orphans
+#   docker compose -f docker-compose.yml -f docker-compose.logos-net.yml up -d --remove-orphans
 #
 # Dedicated NVIDIA GPU server:
-#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build --remove-orphans
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --remove-orphans
 
 services:
   asr:
@@ -18,7 +18,7 @@ services:
       context: ./asr
       args:
         DEVICE: cpu
-    image: logos-transcriber-asr:cpu
+    image: ${TRANSCRIBER_IMAGE:-ghcr.io/logoscore/logos-transcriber:cpu}
     container_name: logos-transcriber-asr
     restart: unless-stopped
     environment:
